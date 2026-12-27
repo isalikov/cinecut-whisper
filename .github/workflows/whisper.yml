@@ -31,7 +31,7 @@ jobs:
             os: macos-26
             flags: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DGGML_METAL_EMBED_LIBRARY=ON
           - target: x86_64-apple-darwin
-            os: macos-26
+            os: macos-15-intel
             flags: -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DGGML_METAL_EMBED_LIBRARY=ON
           # The C++ runtime inside the program: a clean Windows has no Visual C++ redistributable.
           - target: x86_64-pc-windows-msvc
