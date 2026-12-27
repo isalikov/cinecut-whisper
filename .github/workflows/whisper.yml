@@ -1,0 +1,102 @@
+# whisper-cli of whisper.cpp for Cinecut Pro: one file per target, linked only to what every
+# system has. Run by hand once per version; it publishes the release `v<version>` with an archive
+# per target and SHA256SUMS, whose sums then go into cinecut-pro's whisper.toml.
+name: whisper
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION: '1.9.6'
+  SOURCE_SHA256: 7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445
+  # One CPU variant only: ggml picks variants at run time only from separate libraries. x86-64
+  # gets ggml's default without GGML_NATIVE, AVX2 with FMA and F16C (Haswell, 2013, and later).
+  COMMON: >-
+    -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF
+    -DWHISPER_BUILD_IS_DEV=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Metal is compiled into the program; macOS compiles its shaders at the first run.
+          - target: aarch64-apple-darwin
+            os: macos-26
+            flags: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DGGML_METAL_EMBED_LIBRARY=ON
+          - target: x86_64-apple-darwin
+            os: macos-26
+            flags: -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DGGML_METAL_EMBED_LIBRARY=ON
+          # The C++ runtime inside the program: a clean Windows has no Visual C++ redistributable.
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+            flags: -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          # Only glibc 2.34 or later is needed: libstdc++ and libgcc are inside.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            flags: -DCMAKE_EXE_LINKER_FLAGS=-static-libgcc\ -static-libstdc++
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+            flags: -DCMAKE_EXE_LINKER_FLAGS=-static-libgcc\ -static-libstdc++ -DGGML_CPU_ARM_ARCH=armv8-a
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: source
+        run: |
+          curl --fail --silent --show-error --location --output source.tar.gz \
+            "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v$VERSION.tar.gz"
+          echo "$SOURCE_SHA256  source.tar.gz" | sha256sum --check
+          mkdir source && tar -xzf source.tar.gz -C source --strip-components 1
+      - name: build
+        run: |
+          eval "flags=(${{ matrix.flags }})"
+          cmake -S source -B build $COMMON "${flags[@]}"
+          cmake --build build --config Release --target whisper-cli --parallel 4
+      - name: pack
+        run: |
+          mkdir out
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp build/bin/Release/whisper-cli.exe out/
+            program=out/whisper-cli.exe
+          else
+            strip -o out/whisper-cli build/bin/whisper-cli
+            program=out/whisper-cli
+          fi
+          "$program" --version | grep --fixed-strings "whisper.cpp version: $VERSION"
+          # What it needs from the system: no C++ or OpenMP runtime that a clean system lacks.
+          if [ "$RUNNER_OS" = macOS ]; then otool -L "$program" > needs.txt; else ldd "$program" > needs.txt; fi
+          cat needs.txt
+          if grep -iE 'msvcp|vcruntime|vcomp|libstdc\+\+|libgcc_s|libgomp|libwhisper|libggml|ggml.*\.dll|homebrew' needs.txt; then
+            exit 1
+          fi
+          cp source/LICENSE out/
+          tar -czf "whisper-cli-${{ matrix.target }}.tar.gz" -C out .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: whisper-cli-${{ matrix.target }}
+          path: whisper-cli-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          merge-multiple: true
+      - run: |
+          sha256sum whisper-cli-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "v$VERSION" whisper-cli-*.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --title "whisper.cpp $VERSION" --notes "whisper-cli of whisper.cpp $VERSION for Cinecut Pro, built by this workflow from the unchanged source."
+        env:
+          GH_TOKEN: ${{ github.token }}
