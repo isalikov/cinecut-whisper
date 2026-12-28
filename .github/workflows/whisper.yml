@@ -1,5 +1,5 @@
 # whisper-cli of whisper.cpp for Cinecut Pro: one file per target, linked only to what every
-# system has. Run by hand once per version; it publishes the release `v<version>` with an archive
+# system has. Run by hand once per version; it publishes the release `v<release>` with an archive
 # per target and SHA256SUMS, whose sums then go into cinecut-pro's whisper.toml.
 name: whisper
 
@@ -11,6 +11,8 @@ permissions:
 
 env:
   VERSION: '1.9.6'
+  # The version, and the number of our build of it when there was one before.
+  RELEASE: '1.9.6-1'
   SOURCE_SHA256: 7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445
   # One CPU variant only: ggml picks variants at run time only from separate libraries. x86-64
   # gets ggml's default without GGML_NATIVE, AVX2 with FMA and F16C (Haswell, 2013, and later).
@@ -54,6 +56,13 @@ jobs:
             "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v$VERSION.tar.gz"
           echo "$SOURCE_SHA256  source.tar.gz" | sha256sum --check -
           mkdir source && tar -xzf source.tar.gz -C source --strip-components 1
+      # Our only change. Voices are looked for with four threads, whatever `-t` says, and these
+      # wait for each other without sleeping: with fewer free cores 11 seconds of sound took a
+      # minute on Linux and many on Windows. One thread needs 0.05 seconds.
+      - name: patch
+        run: |
+          sed -i.bak 's|/\*.n_thread                = \*/ 4,|/*.n_thread                = */ 1,|' source/src/whisper.cpp
+          test "$(grep -cF '/*.n_thread                = */ 1,' source/src/whisper.cpp)" = 1
       - name: build
         run: |
           eval "flags=(${{ matrix.flags }})"
@@ -78,6 +87,17 @@ jobs:
           fi
           cp source/LICENSE out/
           tar -czf "whisper-cli-${{ matrix.target }}.tar.gz" -C out .
+      # As Cinecut Core calls it.
+      - name: hear
+        timeout-minutes: 4
+        run: |
+          get() { curl --fail --silent --show-error --location --retry 5 --output "$1" "https://huggingface.co/$2"; }
+          get words.bin ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q8_0.bin
+          get voices.bin ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin
+          program=$(ls out/whisper-cli*)
+          time "$program" -m words.bin -l auto -ml 1 -sow -ojf -np -mc 0 -sns -t 2 --vad -vm voices.bin \
+            -f source/samples/jfk.wav -of words | tee heard.txt
+          grep country heard.txt
       - uses: actions/upload-artifact@v7
         with:
           name: whisper-cli-${{ matrix.target }}
@@ -96,7 +116,7 @@ jobs:
       - run: |
           sha256sum whisper-cli-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
-          gh release create "v$VERSION" whisper-cli-*.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" \
-            --title "whisper.cpp $VERSION" --notes "whisper-cli of whisper.cpp $VERSION for Cinecut Pro, built by this workflow from the unchanged source."
+          gh release create "v$RELEASE" whisper-cli-*.tar.gz SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --title "whisper.cpp $RELEASE" --notes "whisper-cli of whisper.cpp $VERSION for Cinecut Pro, built by this workflow. One change to the source: voices are looked for with one thread instead of four."
         env:
           GH_TOKEN: ${{ github.token }}
